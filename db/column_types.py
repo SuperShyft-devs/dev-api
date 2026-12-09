@@ -33,6 +33,7 @@ STATUS_INTEGRATION_SYNC: dict[str, int] = {
     "success": 2,
     "failed": 3,
     "skipped": 4,
+    "reconciled": 5,
 }
 
 STATUS_NOTIFICATION: dict[str, int] = {
