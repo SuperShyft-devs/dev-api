@@ -287,7 +287,7 @@ async def test_register_permanent_bio_ai_report_url_reuses_existing_without_api_
 
 @pytest.mark.asyncio
 async def test_lookup_first_registered_bio_ai_report_url(test_db_session, monkeypatch):
-    from tests.modules.notifications.test_regenerate_bioai_reports import _seed_regenerate_participant
+    from tests.helpers.seed_bioai_booked_participant import seed_bioai_booked_participant as _seed_regenerate_participant
 
     monkeypatch.setattr(
         "modules.bioai_report.pdf_registration.settings.BIO_AI_REPORTS_BASE_URL",
@@ -358,7 +358,7 @@ async def test_lookup_first_registered_bio_ai_report_url(test_db_session, monkey
 
 @pytest.mark.asyncio
 async def test_resolve_canonical_bio_ai_report_url_prefers_first_register(test_db_session, monkeypatch):
-    from tests.modules.notifications.test_regenerate_bioai_reports import _seed_regenerate_participant
+    from tests.helpers.seed_bioai_booked_participant import seed_bioai_booked_participant as _seed_regenerate_participant
 
     monkeypatch.setattr(
         "modules.bioai_report.pdf_registration.settings.BIO_AI_REPORTS_BASE_URL",
@@ -418,7 +418,7 @@ async def test_lookup_original_bio_ai_assessment_date_prefers_earliest_generate_
 ):
     from datetime import datetime, timezone
 
-    from tests.modules.notifications.test_regenerate_bioai_reports import _seed_regenerate_participant
+    from tests.helpers.seed_bioai_booked_participant import seed_bioai_booked_participant as _seed_regenerate_participant
 
     assessment_id = 99004
     original_date = "2026-08-29T09:00:00+05:30"
@@ -477,7 +477,7 @@ async def test_lookup_original_bio_ai_assessment_date_falls_back_to_engagement_d
 ):
     from datetime import date
 
-    from tests.modules.notifications.test_regenerate_bioai_reports import _seed_regenerate_participant
+    from tests.helpers.seed_bioai_booked_participant import seed_bioai_booked_participant as _seed_regenerate_participant
 
     assessment_id = 99005
     await _seed_regenerate_participant(
@@ -506,7 +506,7 @@ async def test_regenerate_preserves_original_assessment_date(monkeypatch, test_d
     )
     from datetime import datetime, timezone
 
-    from tests.modules.notifications.test_regenerate_bioai_reports import _seed_regenerate_participant
+    from tests.helpers.seed_bioai_booked_participant import seed_bioai_booked_participant as _seed_regenerate_participant
 
     assessment_id = 99006
     original_date = "2026-08-29T09:00:00+05:30"
