@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from common.data_sanitize import (
     SanitizeKind,
     SanitizeStatus,
@@ -12,11 +10,6 @@ from common.data_sanitize import (
 )
 from common.slug import migrate_slot_detail_cabin_keys, sanitize_cabin_key
 from common.validation import validate_nested_strings
-from modules.maintenance.special_handlers import (
-    clamp_scale_answer,
-    sanitize_questionnaire_answer,
-    sanitize_slot_detail,
-)
 
 
 class TestSanitizeValue:
@@ -113,58 +106,3 @@ class TestCabinKeys:
         updated, mapping = migrate_slot_detail_cabin_keys(slot_detail)
         assert mapping.get("btc-001") == "room_a"
         assert updated["blood_collection"]["2026-01-01"][0]["cabin_key"] == "room_a"
-
-    def test_sanitize_slot_detail(self):
-        out = sanitize_slot_detail(
-            {
-                "blood_collection": {
-                    "2026-01-01": [{"cabin_name": "Room 1", "cabin_key": "room-1"}]
-                }
-            }
-        )
-        assert out.status == SanitizeStatus.OK
-        assert out.value["blood_collection"]["2026-01-01"][0]["cabin_key"] == "room_1"
-
-
-class TestQuestionnaireAnswer:
-    def test_health_priorities_string_coerced(self):
-        out = sanitize_questionnaire_answer(
-            "2",
-            question_key="health_priorities",
-            question_type="multiple_choice",
-            allowed_option_values={"0", "1", "2", "3", "4", "5"},
-        )
-        assert out.status == SanitizeStatus.OK
-        assert out.value == ["2"]
-
-    def test_health_priorities_truncates_to_two(self):
-        out = sanitize_questionnaire_answer(
-            ["1", "2", "3"],
-            question_key="health_priorities",
-            question_type="multiple_choice",
-            allowed_option_values={"1", "2", "3"},
-        )
-        assert out.status == SanitizeStatus.OK
-        assert out.value == ["1", "2"]
-
-    def test_anthropometry_weight_clamped(self):
-        clamped = clamp_scale_answer("weight", {"value": 10, "unit": "0"})
-        assert clamped["value"] == 20.0
-
-    def test_scale_answer_clamped_in_sanitize(self):
-        out = sanitize_questionnaire_answer(
-            {"value": 10, "unit": "0"},
-            question_key="weight",
-            question_type="scale",
-        )
-        assert out.status == SanitizeStatus.OK
-        assert out.value["value"] == 20.0
-
-    def test_invalid_single_choice_nulled(self):
-        out = sanitize_questionnaire_answer(
-            "bad",
-            question_key="diet",
-            question_type="single_choice",
-            allowed_option_values={"veg", "nonveg"},
-        )
-        assert out.status == SanitizeStatus.NULL

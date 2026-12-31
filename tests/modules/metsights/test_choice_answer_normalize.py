@@ -1,4 +1,4 @@
-"""Tests for choice answer normalization (import + maintenance job)."""
+"""Tests for choice answer normalization on MetSights import."""
 
 from __future__ import annotations
 
@@ -11,9 +11,6 @@ from core.config import settings
 from modules.assessments.dependencies import get_assessments_service
 from modules.assessments.models import AssessmentInstance, AssessmentPackage, AssessmentPackageCategory
 from modules.engagements.dependencies import get_engagements_service
-from modules.maintenance.normalize_questionnaire_choice_answers import (
-    normalize_questionnaire_choice_answers,
-)
 from modules.metsights.client import MetsightsClient
 from modules.metsights.service import MetsightsService
 from modules.metsights.sync_service import (
@@ -23,7 +20,6 @@ from modules.metsights.sync_service import (
 from modules.platform_settings.dependencies import get_platform_settings_service_readonly
 from modules.questionnaire.models import QuestionnaireResponse
 from modules.questionnaire.repository import QuestionnaireRepository
-from modules.users.models import User
 from modules.users.repository import UsersRepository
 from tests.modules.metsights.test_metsights_missing_greenlet import _ensure_manual_metsights_category
 from tests.modules.questionnaire.test_questionnaire_user_routes import _ensure_test_engagement
@@ -171,121 +167,3 @@ async def test_import_category_stores_option_value_not_display_label(test_db_ses
         )
     ).scalar_one()
     assert row.answer == "2"
-
-
-@pytest.mark.asyncio
-async def test_normalize_choice_answers_job_converts_labels(test_db_session):
-    await _ensure_test_engagement(test_db_session)
-
-    q_repo = QuestionnaireRepository()
-    sleep_def = await q_repo.get_definition_by_key(test_db_session, question_key="sleeping_hours")
-    salt_def = await q_repo.get_definition_by_key(test_db_session, question_key="extra_salt_frequency")
-    water_def = await q_repo.get_definition_by_key(test_db_session, question_key="water_intake_frequency")
-    assert sleep_def is not None and salt_def is not None and water_def is not None
-
-    user_id = 99520
-    aid = 99521
-    phone = "9952099520"
-    test_db_session.add(
-        User(user_id=user_id, age=30, phone=phone, status="active")
-    )
-    test_db_session.add(
-        AssessmentPackage(
-            package_id=99522,
-            package_code="CHOICE_NORM_JOB",
-            display_name="Choice Norm Job",
-            assessment_type_code="2",
-            status="active",
-        )
-    )
-    await test_db_session.commit()
-    test_db_session.add(
-        AssessmentInstance(
-            assessment_instance_id=aid,
-            user_id=user_id,
-            package_id=99522,
-            engagement_id=1,
-            status="active",
-            metsights_record_id="MS-CHOICE-JOB-01",
-        )
-    )
-    test_db_session.add(
-        QuestionnaireResponse(
-            assessment_instance_id=aid,
-            question_id=int(sleep_def.question_id),
-            category_ids=[],
-            answer="Between 7 to 9 hours",
-        )
-    )
-    test_db_session.add(
-        QuestionnaireResponse(
-            assessment_instance_id=aid,
-            question_id=int(salt_def.question_id),
-            category_ids=[],
-            answer="0",
-        )
-    )
-    test_db_session.add(
-        QuestionnaireResponse(
-            assessment_instance_id=aid,
-            question_id=int(water_def.question_id),
-            category_ids=[],
-            answer="not-a-real-option",
-        )
-    )
-    await test_db_session.commit()
-
-    dry = await normalize_questionnaire_choice_answers(
-        test_db_session,
-        dry_run=True,
-        assessment_instance_id=aid,
-    )
-    assert dry.updated >= 1
-    assert dry.unmatched >= 1
-    sleep_row = (
-        await test_db_session.execute(
-            select(QuestionnaireResponse).where(
-                QuestionnaireResponse.assessment_instance_id == aid,
-                QuestionnaireResponse.question_id == int(sleep_def.question_id),
-            )
-        )
-    ).scalar_one()
-    assert sleep_row.answer == "Between 7 to 9 hours"
-
-    applied = await normalize_questionnaire_choice_answers(
-        test_db_session,
-        dry_run=False,
-        phone=phone,
-    )
-    await test_db_session.commit()
-    assert applied.updated >= 1
-
-    sleep_row = (
-        await test_db_session.execute(
-            select(QuestionnaireResponse).where(
-                QuestionnaireResponse.assessment_instance_id == aid,
-                QuestionnaireResponse.question_id == int(sleep_def.question_id),
-            )
-        )
-    ).scalar_one()
-    assert sleep_row.answer == "2"
-
-    salt_row = (
-        await test_db_session.execute(
-            select(QuestionnaireResponse).where(
-                QuestionnaireResponse.assessment_instance_id == aid,
-                QuestionnaireResponse.question_id == int(salt_def.question_id),
-            )
-        )
-    ).scalar_one()
-    assert salt_row.answer == "0"
-
-    water_row = (
-        await test_db_session.execute(
-            select(QuestionnaireResponse).where(
-                QuestionnaireResponse.assessment_instance_id == aid,
-                QuestionnaireResponse.question_id == int(water_def.question_id),
-            )
-        )
-    ).scalar_one()
-    assert water_row.answer == "not-a-real-option"
