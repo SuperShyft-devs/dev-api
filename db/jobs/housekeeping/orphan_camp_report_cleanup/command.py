@@ -1,6 +1,6 @@
 """Delete camp_reports rows whose camp_no has no engagements.
 
-Entrypoint: ``python -m db.jobs.purge_orphan_camp_reports --yes``
+Entrypoint: ``python -m db.jobs.housekeeping.orphan_camp_report_cleanup --yes``
 """
 
 from __future__ import annotations
@@ -86,7 +86,3 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  deleted={result.get('orphan_rows_deleted', 0)}")
     print()
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
