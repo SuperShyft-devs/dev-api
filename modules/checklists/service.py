@@ -551,6 +551,13 @@ class ChecklistsService:
         data = await self._repository.get_engagement_readiness(db, engagement_id)
         return ChecklistReadiness(**data)
 
+    async def get_engagements_readiness(
+        self, db: AsyncSession, engagement_ids: list[int]
+    ) -> dict[int, ChecklistReadiness]:
+        rows = await self._repository.get_engagements_readiness(db, engagement_ids)
+        empty = {"done": 0, "total": 0, "percent": 0}
+        return {eid: ChecklistReadiness(**rows.get(eid, empty)) for eid in engagement_ids}
+
     async def assign_task(
         self,
         db: AsyncSession,

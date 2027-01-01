@@ -87,6 +87,12 @@ class EngagementsRepository:
         "status": Engagement.status,
         "start_date": Engagement.start_date,
         "end_date": Engagement.end_date,
+        "organization_name": (
+            select(func.lower(Organization.name))
+            .where(Organization.organization_id == Engagement.organization_id)
+            .correlate(Engagement)
+            .scalar_subquery()
+        ),
     }
 
     def _apply_engagement_list_filters(
@@ -101,6 +107,8 @@ class EngagementsRepository:
         search: str | None = None,
         engagement_type: str | None = None,
         audience: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ):
         if organization_id is not None:
             query = query.where(Engagement.organization_id == organization_id)
@@ -116,6 +124,11 @@ class EngagementsRepository:
             query = query.where(func.lower(func.trim(Engagement.city)) == city.strip().lower())
         if on_date is not None:
             query = query.where(Engagement.start_date <= on_date).where(Engagement.end_date >= on_date)
+        # Range filters keep engagements that overlap the range, not only those that start in it.
+        if date_from is not None:
+            query = query.where(func.coalesce(Engagement.end_date, Engagement.start_date) >= date_from)
+        if date_to is not None:
+            query = query.where(Engagement.start_date <= date_to)
         if engagement_type is not None and engagement_type.strip():
             et_val = engagement_type.strip()
             if et_val.isdigit():
@@ -135,6 +148,9 @@ class EngagementsRepository:
                     Engagement.engagement_name.ilike(pattern),
                     Engagement.engagement_code.ilike(pattern),
                     Engagement.city.ilike(pattern),
+                    Engagement.organization_id.in_(
+                        select(Organization.organization_id).where(Organization.name.ilike(pattern))
+                    ),
                 )
             )
         return query
@@ -222,6 +238,8 @@ class EngagementsRepository:
         search: str | None = None,
         engagement_type: str | None = None,
         audience: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> int:
         query = select(func.count()).select_from(Engagement)
         query = self._apply_engagement_list_filters(
@@ -234,10 +252,52 @@ class EngagementsRepository:
             search=search,
             engagement_type=engagement_type,
             audience=audience,
+            date_from=date_from,
+            date_to=date_to,
         )
 
         result = await db.execute(query)
         return int(result.scalar_one())
+
+    async def count_engagements_by_status(
+        self,
+        db: AsyncSession,
+        *,
+        organization_id: int | None = None,
+        camp_no: int | None = None,
+        city: str | None = None,
+        on_date=None,
+        search: str | None = None,
+        engagement_type: str | None = None,
+        audience: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+    ) -> dict[str, int]:
+        """Engagements per status for the given filters. Rows without a status are not counted."""
+        query = select(Engagement.status, func.count()).where(Engagement.status.isnot(None))
+        query = self._apply_engagement_list_filters(
+            query,
+            organization_id=organization_id,
+            camp_no=camp_no,
+            city=city,
+            on_date=on_date,
+            search=search,
+            engagement_type=engagement_type,
+            audience=audience,
+            date_from=date_from,
+            date_to=date_to,
+        ).group_by(Engagement.status)
+        return {str(status): int(count) for status, count in (await db.execute(query)).all()}
+
+    async def map_organization_names(self, db: AsyncSession, organization_ids: list[int]) -> dict[int, str]:
+        if not organization_ids:
+            return {}
+        result = await db.execute(
+            select(Organization.organization_id, Organization.name).where(
+                Organization.organization_id.in_(organization_ids)
+            )
+        )
+        return {int(org_id): name for org_id, name in result.all() if name}
 
     async def count_engagements_with_null_organization(self, db: AsyncSession) -> int:
         query = (
@@ -262,6 +322,8 @@ class EngagementsRepository:
         search: str | None = None,
         engagement_type: str | None = None,
         audience: str | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
         sort_by: str | None = None,
         sort_dir: str | None = None,
     ) -> list[Engagement]:
@@ -277,6 +339,8 @@ class EngagementsRepository:
             search=search,
             engagement_type=engagement_type,
             audience=audience,
+            date_from=date_from,
+            date_to=date_to,
         )
         query = apply_sort(
             query,

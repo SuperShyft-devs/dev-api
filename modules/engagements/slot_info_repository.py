@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from modules.engagements.enums import BloodCollectionType, ConsultationMode
 from modules.engagements.models import Engagement, EngagementSlotInfo
 
 
@@ -56,6 +57,8 @@ class EngagementSlotInfoRepository:
         start_date: date,
         end_date: date,
         exclude_engagement_id: int | None = None,
+        has_blood_collection: bool = False,
+        has_consultation: bool = False,
     ) -> int | None:
         query = (
             select(Engagement.slot_detail_id)
@@ -77,5 +80,67 @@ class EngagementSlotInfoRepository:
         if exclude_engagement_id is not None:
             query = query.where(Engagement.engagement_id != exclude_engagement_id)
 
+        # A home-collection or online engagement must not receive on-site cabins through a shared row.
+        if has_blood_collection:
+            query = query.where(
+                Engagement.blood_collection_type.is_distinct_from(BloodCollectionType.home_collection)
+            )
+        if has_consultation:
+            query = query.where(Engagement.consultation_mode.is_distinct_from(ConsultationMode.online))
+
         row = (await db.execute(query.limit(1))).scalar_one_or_none()
         return int(row) if row is not None else None
+
+    async def list_engagements_using(
+        self, db: AsyncSession, *, slot_detail_ids: set[int], exclude_engagement_id: int
+    ) -> list[tuple[int, str | None, str, int]]:
+        """(engagement_id, name, code, slot_detail_id) for the other engagements on these schedules."""
+        if not slot_detail_ids:
+            return []
+        result = await db.execute(
+            select(
+                Engagement.engagement_id,
+                Engagement.engagement_name,
+                Engagement.engagement_code,
+                Engagement.slot_detail_id,
+            )
+            .where(Engagement.slot_detail_id.in_(slot_detail_ids))
+            .where(Engagement.engagement_id != exclude_engagement_id)
+            .order_by(Engagement.engagement_id)
+        )
+        return [(int(eid), name, code, int(sid)) for eid, name, code, sid in result.all()]
+
+    async def is_shared_only_with_other_camps(
+        self,
+        db: AsyncSession,
+        *,
+        slot_detail_id: int,
+        engagement_id: int | None,
+        organization_id: int | None,
+        city: str | None,
+        start_date: date,
+        end_date: date,
+    ) -> bool:
+        """True when others use this schedule but none has the same organisation, city and dates."""
+        query = select(
+            Engagement.organization_id, Engagement.city, Engagement.start_date, Engagement.end_date
+        ).where(Engagement.slot_detail_id == slot_detail_id)
+        if engagement_id is not None:
+            query = query.where(Engagement.engagement_id != engagement_id)
+        others = (await db.execute(query)).all()
+        place = (city or "").strip().lower()
+        return bool(others) and not any(
+            org == organization_id
+            and (other_city or "").strip().lower() == place
+            and start == start_date
+            and end == end_date
+            for org, other_city, start, end in others
+        )
+
+    async def is_used_by_other_engagement(
+        self, db: AsyncSession, *, slot_detail_id: int, engagement_id: int | None
+    ) -> bool:
+        query = select(Engagement.engagement_id).where(Engagement.slot_detail_id == slot_detail_id)
+        if engagement_id is not None:
+            query = query.where(Engagement.engagement_id != engagement_id)
+        return (await db.execute(query.limit(1))).first() is not None

@@ -452,6 +452,38 @@ class EngagementsService:
             return None
         return await self._slot_info_repository.get_by_id(db, int(engagement.slot_detail_id))
 
+    async def schedule_overlaps(self, db: AsyncSession, engagement: Engagement) -> list[dict[str, Any]]:
+        """Other engagements whose camp days change when this one's are saved.
+
+        ``linked`` ones already share the schedule. The rest have the same organisation, city and dates,
+        so ``_persist_slot_detail`` would move this engagement onto their schedule and overwrite it.
+        """
+        own_id = int(engagement.slot_detail_id) if engagement.slot_detail_id is not None else None
+        matching_id = await self._slot_info_repository.find_shared_slot_detail_id(
+            db,
+            organization_id=engagement.organization_id,
+            city=engagement.city,
+            start_date=engagement.start_date,
+            end_date=engagement.end_date,
+            exclude_engagement_id=int(engagement.engagement_id),
+            has_blood_collection=engagement.blood_collection_type == BloodCollectionType.camp_collection,
+            has_consultation=engagement.consultation_mode == ConsultationMode.offline,
+        )
+        rows = await self._slot_info_repository.list_engagements_using(
+            db,
+            slot_detail_ids={i for i in (own_id, matching_id) if i is not None},
+            exclude_engagement_id=int(engagement.engagement_id),
+        )
+        return [
+            {
+                "engagement_id": engagement_id,
+                "engagement_name": name,
+                "engagement_code": code,
+                "linked": slot_detail_id == own_id,
+            }
+            for engagement_id, name, code, slot_detail_id in rows
+        ]
+
     async def resolve_slot_details_map(
         self,
         db: AsyncSession,
@@ -459,6 +491,10 @@ class EngagementsService:
     ) -> dict[int, dict[str, Any]]:
         ids = list({int(e.slot_detail_id) for e in engagements if e.slot_detail_id is not None})
         return await self._slot_info_repository.get_by_ids(db, ids)
+
+    async def _drops_slot_section(self, db: AsyncSession, slot_detail_id: int, data: dict[str, Any]) -> bool:
+        stored = await self._slot_info_repository.get_by_id(db, slot_detail_id) or {}
+        return any(stored.get(key) and not data.get(key) for key in ("blood_collection", "consultation"))
 
     async def _persist_slot_detail(
         self,
@@ -485,7 +521,36 @@ class EngagementsService:
             start_date=start_date,
             end_date=end_date,
             exclude_engagement_id=exclude_engagement_id,
+            has_blood_collection=bool(data.get("blood_collection")),
+            has_consultation=bool(data.get("consultation")),
         )
+        # Dropping a whole section (e.g. camp -> home collection) is a choice for this engagement only:
+        # never wipe that section for the other engagements sharing the schedule.
+        if shared_id is not None and await self._drops_slot_section(db, shared_id, data):
+            shared_id = None
+        if (
+            existing_slot_detail_id is not None
+            and await self._drops_slot_section(db, existing_slot_detail_id, data)
+            and await self._slot_info_repository.is_used_by_other_engagement(
+                db, slot_detail_id=existing_slot_detail_id, engagement_id=exclude_engagement_id
+            )
+        ):
+            existing_slot_detail_id = None
+        # This engagement moved to other dates or another place: the others keep their own camp days.
+        if (
+            shared_id is None
+            and existing_slot_detail_id is not None
+            and await self._slot_info_repository.is_shared_only_with_other_camps(
+                db,
+                slot_detail_id=existing_slot_detail_id,
+                engagement_id=exclude_engagement_id,
+                organization_id=organization_id,
+                city=city,
+                start_date=start_date,
+                end_date=end_date,
+            )
+        ):
+            existing_slot_detail_id = None
         if shared_id is not None:
             await self._slot_info_repository.update(db, shared_id, data)
             return shared_id
@@ -884,6 +949,8 @@ class EngagementsService:
         sort_by: str | None = None,
         sort_dir: str | None = None,
         include_readiness: bool = True,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> tuple[list[Engagement], int, dict[int, ChecklistReadiness]]:
         ensure_admin(employee)
 
@@ -908,6 +975,8 @@ class EngagementsService:
             search=search,
             engagement_type=engagement_type,
             audience=audience_value,
+            date_from=date_from,
+            date_to=date_to,
             sort_by=sort_by,
             sort_dir=sort_dir,
         )
@@ -922,6 +991,8 @@ class EngagementsService:
             search=search,
             engagement_type=engagement_type,
             audience=audience_value,
+            date_from=date_from,
+            date_to=date_to,
         )
 
         counts_by_id = await self._repository.count_distinct_participants_by_engagement_ids(
@@ -932,17 +1003,55 @@ class EngagementsService:
         readiness_by_id: dict[int, ChecklistReadiness] = {}
         if include_readiness:
             checklists = self.lazy_checklists_service()
-            for row in engagements:
-                readiness_by_id[row.engagement_id] = await checklists.get_engagement_readiness(
-                    db, row.engagement_id
-                )
+            readiness_by_id = await checklists.get_engagements_readiness(
+                db, [int(row.engagement_id) for row in engagements]
+            )
 
         return engagements, total, readiness_by_id, counts_by_id
+
+    async def count_engagements_by_status_for_employee(
+        self,
+        db: AsyncSession,
+        *,
+        employee: EmployeeContext,
+        **filters: Any,
+    ) -> dict[str, int]:
+        """Counts behind the list's status tabs: same filters as the list, without the status one."""
+        ensure_admin(employee)
+        return await self._repository.count_engagements_by_status(db, **filters)
+
+    async def organization_names_for_engagements(
+        self, db: AsyncSession, engagements: list[Engagement]
+    ) -> dict[int, str]:
+        ids = {int(e.organization_id) for e in engagements if e.organization_id is not None}
+        return await self._repository.map_organization_names(db, sorted(ids))
 
     async def get_engagement_filter_options_for_employee(self, db: AsyncSession, *, employee: EmployeeContext) -> dict:
         ensure_admin(employee)
         types, cities = await self._repository.list_distinct_engagement_types_and_cities(db)
         return {"engagement_types": types, "cities": cities}
+
+    @staticmethod
+    async def _list_all_organizations(
+        db: AsyncSession, *, employee: EmployeeContext, organizations_service: Any
+    ) -> list[tuple]:
+        """Every organisation, so none is missing from the engagement form's picker."""
+        rows: list[tuple] = []
+        page = 1
+        while True:
+            batch, total = await organizations_service.list_organizations_for_employee(
+                db,
+                employee=employee,
+                page=page,
+                limit=500,
+                status=None,
+                organization_type=None,
+                bd_employee_id=None,
+            )
+            rows.extend(batch)
+            if not batch or len(rows) >= total:
+                return rows
+            page += 1
 
     async def get_form_bootstrap(
         self,
@@ -966,21 +1075,7 @@ class EngagementsService:
             expert_types,
         ) = await asyncio.gather(
             engagement_types_service.list_all(db, is_active=True),
-            organizations_service.list_organizations_for_employee(
-                db,
-                employee=employee,
-                page=1,
-                limit=100,
-                status=None,
-                organization_type=None,
-                bd_employee_id=None,
-                search=None,
-                city=None,
-                country=None,
-                industry_key=None,
-                sort_by=None,
-                sort_dir=None,
-            ),
+            self._list_all_organizations(db, employee=employee, organizations_service=organizations_service),
             packages_service.list_packages(db, page=1, limit=100, status="active"),
             diagnostics_service.get_packages(
                 db,
@@ -1003,7 +1098,7 @@ class EngagementsService:
         )
         camp_packages, _, _ = camp_packages_result
         public_packages, _, _ = public_packages_result
-        org_rows, _org_total = org_result
+        org_rows = org_result
         assessment_rows, _ = assessment_result
         organizations = [
             {

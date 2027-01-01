@@ -59,13 +59,17 @@ from modules.engagements.schemas import (
     OnboardingAssistantsAddRequest,
     ResolveHealthiansZoneRequest,
 )
-from modules.engagements.models import Engagement
+from modules.engagements.enums import EngagementPaymentType
+from modules.engagements.models import BloodCollectionType, Engagement
 from modules.engagements.participant_list_filters import filters_to_meta, parse_participant_list_filters
 from modules.engagements.service import EngagementsService
 from modules.metsights.dependencies import get_metsights_sync_service
 from modules.reports.dependencies import get_reports_service
 from modules.reports.service import ReportsService
 from modules.metsights.sync_service import MetsightsSyncService
+from modules.users.dependencies import get_users_service
+from modules.users.schemas import EngagementUserOnboardRequest
+from modules.users.service import UsersService
 
 router = APIRouter(prefix="/engagements", tags=["engagements"])
 
@@ -323,6 +327,8 @@ async def list_engagements(
     search: str | None = None,
     sort_by: str | None = None,
     sort_dir: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
     date: date | None = None,
     db: AsyncSession = Depends(get_db),
     employee: EmployeeContext = Depends(get_current_employee),
@@ -343,7 +349,23 @@ async def list_engagements(
         audience=audience,
         sort_by=sort_by,
         sort_dir=sort_dir,
+        date_from=date_from,
+        date_to=date_to,
     )
+    status_counts = await engagements_service.count_engagements_by_status_for_employee(
+        db,
+        employee=employee,
+        organization_id=org_id,
+        camp_no=camp_no,
+        city=city,
+        on_date=date,
+        search=search,
+        engagement_type=engagement_type,
+        audience=(audience or "").strip().lower() or None,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    organization_names = await engagements_service.organization_names_for_engagements(db, engagements)
 
     slot_details_map = await engagements_service.resolve_slot_details_map(db, engagements)
     filter_options = await engagements_service.get_engagement_filter_options_for_employee(
@@ -351,16 +373,23 @@ async def list_engagements(
     )
 
     data = [
-        _engagement_to_dict(
-            engagement,
-            readiness=readiness_by_id[engagement.engagement_id],
-            participant_count=counts_by_id.get(int(engagement.engagement_id), 0),
-            slot_detail=(
-                slot_details_map.get(int(engagement.slot_detail_id))
-                if engagement.slot_detail_id is not None
+        {
+            **_engagement_to_dict(
+                engagement,
+                readiness=readiness_by_id[engagement.engagement_id],
+                participant_count=counts_by_id.get(int(engagement.engagement_id), 0),
+                slot_detail=(
+                    slot_details_map.get(int(engagement.slot_detail_id))
+                    if engagement.slot_detail_id is not None
+                    else None
+                ),
+            ),
+            "organization_name": (
+                organization_names.get(int(engagement.organization_id))
+                if engagement.organization_id is not None
                 else None
             ),
-        )
+        }
         for engagement in engagements
     ]
 
@@ -371,6 +400,7 @@ async def list_engagements(
             "limit": pagination.limit,
             "total": total,
             "filter_options": filter_options,
+            "status_counts": status_counts,
         },
     )
 
@@ -462,7 +492,7 @@ async def _engagement_admin_detail_payload(
 ) -> dict:
     engagement_id = int(engagement.engagement_id)
     notifications = await _engagement_notifications_payload(db, engagement_id)
-    return _engagement_to_dict(
+    data = _engagement_to_dict(
         engagement,
         participant_count=await engagements_service.count_participants_for_engagement(
             db,
@@ -472,6 +502,8 @@ async def _engagement_admin_detail_payload(
         slot_detail=await engagements_service.resolve_slot_detail(db, engagement),
         public_slot_detail=await engagements_service.public_slot_detail_for_engagement(db, engagement),
     )
+    data["schedule_overlaps"] = await engagements_service.schedule_overlaps(db, engagement)
+    return data
 
 
 @router.get("/by-code/{engagement_code}")
@@ -1236,6 +1268,47 @@ async def remove_participant_from_engagement(
     )
     await db.commit()
     return success_response(data)
+
+
+@router.post("/{engagement_id}/participants", status_code=201)
+async def add_participant_to_camp(
+    engagement_id: int,
+    payload: EngagementUserOnboardRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+    engagements_service: EngagementsService = Depends(get_engagements_service),
+    users_service: UsersService = Depends(get_users_service),
+):
+    """Staff add one person to a company camp. Same rules and effects as the camp sign-up link."""
+    engagement = await engagements_service.get_engagement_details_for_employee(
+        db, employee=employee, engagement_id=engagement_id
+    )
+    if (
+        engagement.organization_id is None
+        or engagement.blood_collection_type != BloodCollectionType.camp_collection
+        or engagement.payment_type == EngagementPaymentType.paid_by_patient
+    ):
+        # Patient-paid sign-up texts the person an OTP and waits for their payment; home visits need an address.
+        raise AppError(
+            status_code=422,
+            error_code="INVALID_STATE",
+            message="People can only be added here to a company camp that the company pays for",
+        )
+    result = await users_service.onboard_user_for_engagement(
+        db,
+        engagement_code=engagement.engagement_code or "",
+        # The service prefers referred_by over the code, so a payload could point at another engagement.
+        payload=payload.model_copy(update={"referred_by": None}),
+        ip_address=_client_ip(request),
+        user_agent=request.headers.get("User-Agent", "unknown"),
+        endpoint=str(request.url.path),
+    )
+    data = result if isinstance(result, dict) else result.model_dump()
+    await db.commit()
+    return success_response(
+        {key: data.get(key) for key in ("user_id", "created", "engagement_id", "engagement_participant_id")}
+    )
 
 
 @router.post("/{engagement_id}/participants/move")

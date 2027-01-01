@@ -255,6 +255,30 @@ class ChecklistsRepository:
         percent = int(round(done * 100 / total)) if total else 0
         return {"done": done, "total": total, "percent": percent}
 
+    async def get_engagements_readiness(
+        self, db: AsyncSession, engagement_ids: list[int]
+    ) -> dict[int, dict[str, int]]:
+        """Readiness for many engagements in one query. Engagements without tasks are left out."""
+        if not engagement_ids:
+            return {}
+        res = await db.execute(
+            select(EngagementChecklist.engagement_id, EngagementChecklistTask.status)
+            .join(EngagementChecklistTask, EngagementChecklist.checklist_id == EngagementChecklistTask.checklist_id)
+            .where(EngagementChecklist.engagement_id.in_(engagement_ids))
+        )
+        statuses: dict[int, list[str | None]] = {}
+        for engagement_id, status in res.all():
+            statuses.setdefault(int(engagement_id), []).append(status)
+        out: dict[int, dict[str, int]] = {}
+        for engagement_id, values in statuses.items():
+            done = sum(1 for value in values if (value or "").lower() == "done")
+            out[engagement_id] = {
+                "done": done,
+                "total": len(values),
+                "percent": int(round(done * 100 / len(values))),
+            }
+        return out
+
     async def get_task_by_id(self, db: AsyncSession, task_id: int) -> EngagementChecklistTask | None:
         q = (
             select(EngagementChecklistTask)
