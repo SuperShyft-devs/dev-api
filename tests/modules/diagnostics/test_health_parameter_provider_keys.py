@@ -52,3 +52,37 @@ async def test_get_health_parameter_exposes_provider_keys(async_client, test_db_
     body = response.json()["data"]
     assert body["healthians_parameter_key"] == "21"
     assert body.get("orangehealth_parameter_key") in (None, "")
+
+
+@pytest.mark.asyncio
+async def test_update_health_parameter_clears_provider_key(async_client, test_db_session):
+    await seed_employee(test_db_session, employee_id=904, role="admin")
+    row = HealthParameter(
+        test_name="Albumin",
+        parameter_type="test",
+        is_available=True,
+        healthians_parameter_key="135",
+        orangehealth_parameter_key="oh-albumin",
+    )
+    test_db_session.add(row)
+    await test_db_session.commit()
+    await test_db_session.refresh(row)
+
+    response = await async_client.put(
+        f"/diagnostics/health-parameters/{row.test_id}",
+        headers=employee_auth_header(904),
+        json={"healthians_parameter_key": None},
+    )
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["healthians_parameter_key"] in (None, "")
+    assert body["orangehealth_parameter_key"] == "oh-albumin"
+
+    response = await async_client.put(
+        f"/diagnostics/health-parameters/{row.test_id}",
+        headers=employee_auth_header(904),
+        json={"orangehealth_parameter_key": ""},
+    )
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body.get("orangehealth_parameter_key") in (None, "")

@@ -2043,7 +2043,16 @@ class DiagnosticsService:
         if existing is None:
             raise AppError(status_code=404, error_code="DIAGNOSTIC_TEST_NOT_FOUND", message="Test does not exist")
 
+        fields_set = data.model_fields_set
         payload = data.model_dump(exclude_none=True)
+        for provider_key in ("healthians_parameter_key", "orangehealth_parameter_key"):
+            if provider_key in fields_set:
+                raw = getattr(data, provider_key)
+                if raw is None:
+                    payload[provider_key] = None
+                else:
+                    text = self._normalize(raw)
+                    payload[provider_key] = text
         if "parameter_type" in payload:
             payload["parameter_type"] = self._orm_parameter_type(payload["parameter_type"])
         if "test_name" in payload:

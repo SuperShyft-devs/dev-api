@@ -1393,8 +1393,12 @@ class DiagnosticsRepository:
         row = await self.get_parameter_by_id(db, test_id=test_id)
         if row is None:
             return None
+        nullable_param_keys = (
+            "healthians_parameter_key",
+            "orangehealth_parameter_key",
+        )
         for key, value in data.items():
-            if value is not None:
+            if value is not None or key in nullable_param_keys:
                 setattr(row, key, value)
         db.add(row)
         await db.flush()
