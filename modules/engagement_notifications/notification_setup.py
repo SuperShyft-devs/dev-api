@@ -68,12 +68,18 @@ async def build_notification_setup_for_profile(
     if extra_event_codes:
         extra_codes |= set(extra_event_codes)
 
+    type_id: int | None = None
+    if engagement_id is not None:
+        engagement = await db.get(Engagement, engagement_id)
+        if engagement is not None and engagement.engagement_type is not None:
+            type_id = int(engagement.engagement_type)
+
     all_event_codes = sorted(applicable | extra_codes)
     events_out: list[dict[str, Any]] = []
     for event_code in all_event_codes:
         ev = get_event(event_code)
         global_rows = await bindings_repo.list_for_event(
-            db, event_code=event_code, engagement_type_id=None
+            db, event_code=event_code, engagement_type_id=type_id
         )
         global_only = [r for r in global_rows if r.engagement_type_id is None]
         slots = engagement_slots_by_event.get(event_code, [])
@@ -83,6 +89,9 @@ async def build_notification_setup_for_profile(
                 "name": ev.name if ev else event_code,
                 "is_applicable": event_code in applicable,
                 "is_extra": event_code in extra_codes and event_code not in applicable,
+                # False means there is nothing to copy, so the message has to be set up by hand.
+                "has_recommended": event_code in applicable
+                and any(normalize_notification_services(r.notification_services) for r in global_rows),
                 "global_bindings": [_global_binding_to_api(r) for r in global_only],
                 "engagement_bindings": [_slot_to_api(s) for s in slots],
             }

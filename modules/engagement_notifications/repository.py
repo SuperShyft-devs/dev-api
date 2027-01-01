@@ -386,11 +386,17 @@ class EngagementNotificationsRepository:
         engagement_id: int,
         profile: EngagementNotificationProfile,
         extra_event_codes: frozenset[str] | None = None,
+        only_event_code: str | None = None,
     ) -> list[EngagementNotification]:
-        """Clone global default bindings for each applicable event (idempotent per slot)."""
+        """Clone global default bindings for each applicable event (idempotent per slot).
+
+        ``only_event_code`` limits this to one event, so a single message can be turned on.
+        """
         codes = set(list_applicable_event_codes(profile))
         if extra_event_codes:
             codes |= set(extra_event_codes)
+        if only_event_code is not None:
+            codes = {map_legacy_event_code(only_event_code)}
 
         existing_slots = await self.list_for_engagement(db, engagement_id)
         def _slot_key(s: EngagementNotification) -> tuple[str, str, str, str]:

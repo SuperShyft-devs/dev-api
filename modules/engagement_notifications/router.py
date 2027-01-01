@@ -24,8 +24,12 @@ from modules.engagement_notifications.schemas import (
     configs_to_api,
 )
 from modules.engagements.models import Engagement
-from modules.notifications.event_applicability import profile_from_engagement, profile_from_mapping
-from modules.notifications.events_catalog import get_event
+from modules.notifications.event_applicability import (
+    list_applicable_event_codes,
+    profile_from_engagement,
+    profile_from_mapping,
+)
+from modules.notifications.events_catalog import get_event, map_legacy_event_code
 from modules.notifications.binding_schemas import EngagementNotificationWizardPayload
 from modules.notifications.binding_wizard_service import NotificationBindingWizardService
 
@@ -106,6 +110,67 @@ async def seed_engagement_notifications_from_defaults(
         ) from None
     setup = await build_notification_setup_for_profile(db, profile, engagement_id=engagement_id)
     return success_response({"seeded_slots": len(rows), **setup})
+
+
+async def _setup_response(db: AsyncSession, engagement: Engagement) -> dict:
+    profile = await profile_from_engagement(db, engagement)
+    setup = await build_notification_setup_for_profile(
+        db, profile, engagement_id=engagement.engagement_id
+    )
+    return {**setup, "addable_events": list_addable_event_codes(profile)}
+
+
+@router.post("/engagements/{engagement_id}/notifications/events/{event_code}")
+async def turn_on_engagement_notification_event(
+    engagement_id: int,
+    event_code: str,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+    repo: EngagementNotificationsRepository = Depends(_get_repository),
+):
+    """Turn one message on by copying its recommended version."""
+    _ = employee
+    engagement = await db.get(Engagement, engagement_id)
+    if engagement is None:
+        raise AppError(status_code=404, error_code="NOT_FOUND", message="Engagement not found")
+    profile = await profile_from_engagement(db, engagement)
+    code = map_legacy_event_code(event_code)
+    if code not in set(list_applicable_event_codes(profile)):
+        raise AppError(
+            status_code=400,
+            error_code="INVALID_INPUT",
+            message="This message does not apply to this engagement",
+        )
+    if not await repo.list_slots_for_event(db, engagement_id=engagement_id, event_code=code):
+        created = await repo.seed_from_global_defaults(
+            db, engagement_id=engagement_id, profile=profile, only_event_code=code
+        )
+        if not created:
+            raise AppError(
+                status_code=409,
+                error_code="NO_RECOMMENDED_MESSAGE",
+                message="There is no recommended version of this message. Set it up instead.",
+            )
+        await db.commit()
+    return success_response(await _setup_response(db, engagement))
+
+
+@router.delete("/engagements/{engagement_id}/notifications/events/{event_code}")
+async def turn_off_engagement_notification_event(
+    engagement_id: int,
+    event_code: str,
+    db: AsyncSession = Depends(get_db),
+    employee: EmployeeContext = Depends(get_current_employee),
+    repo: EngagementNotificationsRepository = Depends(_get_repository),
+):
+    """Turn one message off for everyone who would get it from this engagement."""
+    _ = employee
+    engagement = await db.get(Engagement, engagement_id)
+    if engagement is None:
+        raise AppError(status_code=404, error_code="NOT_FOUND", message="Engagement not found")
+    await repo.delete_slots_for_event(db, engagement_id=engagement_id, event_code=event_code)
+    await db.commit()
+    return success_response(await _setup_response(db, engagement))
 
 
 @router.delete(
